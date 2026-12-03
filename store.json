@@ -1,0 +1,18 @@
+{
+  "name": "油迹星图",
+  "description": "加油记录与油耗统计 Android App，Kotlin 原生开发，帮你算清每公里成本。",
+  "version": "1.20",
+  "platforms": [
+    "mobile"
+  ],
+  "category": "汽车工具",
+  "icon": "⛽",
+  "color": "#0EA5E9",
+  "tags": [
+    "加油",
+    "油耗",
+    "Android"
+  ],
+  "homepage": "https://github.com/H-ZHOWEI/YouJiXingTu",
+  "asset": "YouJiXingTu-v1.20-release.apk"
+}
