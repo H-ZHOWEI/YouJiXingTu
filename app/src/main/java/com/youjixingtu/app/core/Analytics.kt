@@ -662,6 +662,56 @@ object Analytics {
             .entries.sortedByDescending { it.value }
             .take(limit).map { it.key }
 
+    // ==================== v1.21 按位置推荐目的地 ====================
+
+    /**
+     * 记录两点球面距离（米），Haversine 公式。
+     */
+    private fun distanceMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        val r = 6371000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLng = Math.toRadians(lng2 - lng1)
+        val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
+            Math.sin(dLng / 2) * Math.sin(dLng / 2)
+        return 2 * r * Math.asin(Math.sqrt(a.coerceIn(0.0, 1.0)))
+    }
+
+    /**
+     * v1.21：按当前坐标推荐目的地。
+     * 在历史记录中找「带坐标、且离当前位置在 radiusMeters 内」的记录，
+     * 统计它们的目的地出现频次，返回最高频的一个（越用越准）。
+     * 老记录没有坐标，返回 null，由调用方用逆地理编码的当前地名兜底。
+     *
+     * @return 推荐目的地文本；无足够样本时为 null
+     */
+    fun suggestDestinationByLocation(
+        records: List<FuelRecord>,
+        lat: Double,
+        lng: Double,
+        radiusMeters: Double = 500.0
+    ): String? {
+        val candidates = records.mapNotNull { r ->
+            val rLat = r.lat
+            val rLng = r.lng
+            val dest = r.destination.trim()
+            if (rLat == null || rLng == null || dest.isBlank()) return@mapNotNull null
+            if (distanceMeters(lat, lng, rLat, rLng) <= radiusMeters) dest else null
+        }
+        if (candidates.isEmpty()) return null
+        // 频次优先；频次相同取最近一次记录的目的地（更贴合当下）
+        return candidates.groupingBy { it }.eachCount()
+            .entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }
+                .thenByDescending { it.key })
+            .firstOrNull()?.key
+    }
+
+    /**
+     * v1.21：统计带坐标的记录数，供界面提示「已积累 N 个位置样本」。
+     */
+    fun locatedRecordCount(records: List<FuelRecord>): Int =
+        records.count { it.lat != null && it.lng != null && it.destination.isNotBlank() }
+
     // ==================== v1.14 油表格数法估算 ====================
 
     /** 一格数据样本来源标注，便于界面展示"越用越准" */

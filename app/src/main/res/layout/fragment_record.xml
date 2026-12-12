@@ -252,6 +252,16 @@
                     android:visibility="gone" />
             </LinearLayout>
 
+            <CheckBox
+                android:id="@+id/locSuggestCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:checked="true"
+                android:text="📍 打开时按当前位置自动推荐目的地（越用越准）"
+                android:textColor="@color/average"
+                android:textSize="12sp" />
+
             <TextView style="@style/LabelText" android:layout_marginTop="8dp" android:text="去了哪里 *" />
             <AutoCompleteTextView
                 android:id="@+id/destinationInput"
@@ -272,6 +282,17 @@
                 android:layout_height="wrap_content"
                 android:text="请填写目的地"
                 android:textColor="@color/poor"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/locSuggestHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_banner"
+                android:padding="8dp"
+                android:textColor="@color/average"
                 android:textSize="12sp"
                 android:visibility="gone" />
 

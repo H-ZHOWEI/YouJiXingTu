@@ -40,6 +40,11 @@ object Repository {
     const val KEY_BT_USE_OWN = "btUseOwnSolution"
     const val KEY_GAUGE_CURRENT = "gaugeCurrent"
     const val KEY_GAUGE_CURRENT_DATE = "gaugeCurrentDate"
+    /** v1.21：打开记录页时按当前位置自动推荐目的地，默认开 */
+    const val KEY_LOCATION_SUGGEST = "locationSuggestEnabled"
+    /** v1.21：上次自动推荐填入的目的地，用于避免重复覆盖用户已确认的值 */
+    const val KEY_LAST_SUGGEST_PLACE = "lastSuggestPlace"
+    const val KEY_LAST_SUGGEST_TIME = "lastSuggestTime"
 
     private var appContext: Context? = null
     private val gson: Gson = GsonBuilder().serializeNulls().create()
@@ -184,6 +189,21 @@ object Repository {
                     .putLong(KEY_LOC_TIME, value.third).apply()
             }
         }
+
+    /** v1.21：打开记录页时按当前位置自动推荐目的地，默认开 */
+    var locationSuggestEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LOCATION_SUGGEST, true)
+        set(value) { prefs.edit().putBoolean(KEY_LOCATION_SUGGEST, value).apply() }
+
+    /** v1.21：上次自动推荐填入的目的地（用于判断用户是否已改成别的） */
+    var lastSuggestPlace: String
+        get() = prefs.getString(KEY_LAST_SUGGEST_PLACE, "") ?: ""
+        set(value) { prefs.edit().putString(KEY_LAST_SUGGEST_PLACE, value).apply() }
+
+    /** v1.21：上次自动推荐的时间戳 */
+    var lastSuggestTime: Long
+        get() = prefs.getLong(KEY_LAST_SUGGEST_TIME, 0L)
+        set(value) { prefs.edit().putLong(KEY_LAST_SUGGEST_TIME, value).apply() }
 
     /** I8：低油量当天提醒去重，避免每次进入页面都弹 */
     var lowFuelNoticeDay: String

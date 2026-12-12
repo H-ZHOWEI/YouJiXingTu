@@ -33,6 +33,7 @@ import com.youjixingtu.app.model.FuelRecord
 import com.youjixingtu.app.model.RefuelData
 import com.youjixingtu.app.util.BluetoothAutoStartReceiver
 import com.youjixingtu.app.util.BluetoothWatchService
+import com.youjixingtu.app.util.LocationHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -68,6 +69,14 @@ class RecordFragment : Fragment() {
     private var pendingStartWatch = false
     /** v1.19：程序化回显三个蓝牙开关时统一抑制监听，避免误触发停/启服务 */
     private var suppressBtUi = false
+    /** v1.21：定位权限（按当前位置推荐目的地需要） */
+    private lateinit var locatePermissionLauncher: ActivityResultLauncher<String>
+    /** v1.21：本次进入页面已尝试过位置推荐，避免 onResume 反复定位 */
+    private var locationSuggestAttempted = false
+    /** v1.21：本次定位拿到的坐标，保存记录时写入；无定位则为 null */
+    private var currentPlace: LocationHelper.Place? = null
+    /** v1.21：程序化回显位置推荐开关时抑制监听，避免误触发定位 */
+    private var suppressLocUi = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,6 +96,14 @@ class RecordFragment : Fragment() {
                 BluetoothWatchService.start(requireContext())
                 Repository.btKeepAlive = true
                 refreshBluetoothCard()
+            }
+        }
+        locatePermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                doLocationSuggest()
+            } else {
+                binding.locSuggestHint.text = "未授予定位权限，无法按当前位置推荐；可手动填写目的地"
+                binding.locSuggestHint.visibility = View.VISIBLE
             }
         }
         btPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -142,6 +159,8 @@ class RecordFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        // v1.21：重新可见时允许再评估位置推荐（30 秒节流在 maybeLocationSuggest 内控制）
+        locationSuggestAttempted = false
         if (isAdded) refresh()
     }
 
@@ -162,11 +181,16 @@ class RecordFragment : Fragment() {
         binding.mileageInput.setText(getLastMileage().toString().takeIf { it != "0" } ?: "")
         binding.fuelTypeSpinner.setSelection(fuelTypePosition(requireContext(), Repository.lastFuelType))
 
+        suppressLocUi = true
+        binding.locSuggestCheck.isChecked = Repository.locationSuggestEnabled
+        suppressLocUi = false
         setupDestinationSuggestions()
         refreshBluetoothCard()
         updateEstimateCard()
         updateMiniStats()
         updateSmartHint()
+        // v1.21：进入记录页时按当前位置推荐目的地（每次进入只尝试一次）
+        maybeLocationSuggest()
         // I13：首次进入且无任何记录时给一次上手引导
         if (records.isEmpty() && !hasShownEmptyGuide) {
             hasShownEmptyGuide = true
@@ -214,6 +238,68 @@ class RecordFragment : Fragment() {
         dest.setAdapter(ArrayAdapter(requireContext(), android.R.layout.simple_dropdown_item_1line, suggestions))
     }
 
+    // ==================== v1.21 按当前位置推荐目的地 ====================
+
+    /** 进入记录页时判断是否触发位置推荐（开关 + 节流 + 权限） */
+    private fun maybeLocationSuggest(force: Boolean = false) {
+        if (!Repository.locationSuggestEnabled) {
+            binding.locSuggestHint.visibility = View.GONE
+            return
+        }
+        if (locationSuggestAttempted && !force) return
+        locationSuggestAttempted = true
+        // 30 秒内已推荐过就不再重复定位，避免切 tab/锁屏回来反复耗电；手动勾选跳过节流
+        if (!force && System.currentTimeMillis() - Repository.lastSuggestTime < 30_000L) {
+            binding.locSuggestHint.visibility = View.GONE
+            return
+        }
+        if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            locatePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        } else {
+            doLocationSuggest()
+        }
+    }
+
+    /** 真正发起定位 + 逆地理编码，并推荐目的地 */
+    private fun doLocationSuggest() {
+        binding.locSuggestHint.text = "📍 正在定位，推荐当前所在地点…"
+        binding.locSuggestHint.visibility = View.VISIBLE
+        LocationHelper.locateAndReverse(requireContext(), callback = object : LocationHelper.Callback {
+            override fun onResult(place: LocationHelper.Place) {
+                if (_binding == null) return
+                currentPlace = place
+                Repository.lastSuggestTime = System.currentTimeMillis()
+                // 优先：历史里该位置附近常填的目的地（越用越准）；
+                // 兜底：逆地理编码得到的当前地名
+                val suggested = Analytics.suggestDestinationByLocation(records, place.lat, place.lng)
+                    ?: place.name
+                if (suggested.isNullOrBlank()) {
+                    binding.locSuggestHint.text = "定位成功，但没识别出地点名称，请手动填写目的地"
+                    binding.locSuggestHint.visibility = View.VISIBLE
+                    return
+                }
+                // 仅当用户没填、或填的正是上次自动推荐的值时才覆盖，避免改掉用户手动输入
+                val current = binding.destinationInput.text?.toString()?.trim().orEmpty()
+                if (current.isBlank() || current == Repository.lastSuggestPlace) {
+                    binding.destinationInput.setText(suggested)
+                    Repository.lastSuggestPlace = suggested
+                    binding.locSuggestHint.text = "📍 已按当前位置推荐：$suggested（不准确可直接修改）"
+                } else {
+                    binding.locSuggestHint.text = "📍 当前位置推荐：$suggested（你已填写目的地，未覆盖）"
+                }
+                binding.locSuggestHint.visibility = View.VISIBLE
+            }
+
+            override fun onError(reason: String) {
+                if (_binding == null) return
+                binding.locSuggestHint.text = "位置推荐不可用：$reason；请手动填写目的地"
+                binding.locSuggestHint.visibility = View.VISIBLE
+            }
+        })
+    }
+
     /** I2：选中加油站后按历史带出该站最常用油品；I10 油箱容量冲突；I1 加油量推断加满 */
     private fun applySmartFuelHints(station: String) {
         if (station.isBlank()) return
@@ -237,6 +323,17 @@ class RecordFragment : Fragment() {
     }
 
     private fun setupListeners() {
+        // v1.21：位置推荐总开关
+        binding.locSuggestCheck.setOnCheckedChangeListener { _, checked ->
+            if (suppressLocUi) return@setOnCheckedChangeListener
+            Repository.locationSuggestEnabled = checked
+            if (checked) {
+                maybeLocationSuggest(force = true)
+            } else {
+                binding.locSuggestHint.visibility = View.GONE
+                currentPlace = null
+            }
+        }
         binding.dateBtn.setOnClickListener { showDateTimePicker() }
         binding.lockDateTimeCheck.setOnCheckedChangeListener { _: CompoundButton, checked: Boolean ->
             dateTimeLocked = checked
@@ -716,6 +813,9 @@ class RecordFragment : Fragment() {
             isRefuel = refuel,
             tankStatus = tankStatus,
             gaugeNow = gaugeNow,
+            // v1.21：保存时附带本次定位坐标，供以后「按位置推荐目的地」积累样本
+            lat = currentPlace?.lat,
+            lng = currentPlace?.lng,
             forgottenFields = ForgottenFields(mileage = forgotMileage),
             refuelData = if (hasFuelData) RefuelData(
                 gasStation = if (forgotStation) null else station.ifBlank { null },

@@ -39,6 +39,10 @@ data class FuelRecord(
     var tankStatus: String = "full",
     /** 当前油表格数（选填，任何记录可填，v1.14） */
     var gaugeNow: Double? = null,
+    /** v1.21：记录时的纬度，用于「按当前位置推荐目的地」（老记录为 null，兼容） */
+    var lat: Double? = null,
+    /** v1.21：记录时的经度 */
+    var lng: Double? = null,
     var forgottenFields: ForgottenFields? = null,
     var refuelData: RefuelData? = null
 ) {
