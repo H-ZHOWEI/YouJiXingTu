@@ -821,6 +821,8 @@ object Analytics {
             val after = f.gaugeAfter?.takeIf { it >= 0 }
             if (before != null && after != null && after - before > 0.05) {
                 val bars = after - before
+                // 剔除明显填错的样本（如 0.1 格填了 30 升）
+                if (liters / bars !in 0.5..15.0) return@forEach
                 literSamples.add(
                     GaugeSample(
                         bars, liters, f.fuelCost?.takeIf { (it ?: 0.0) > 0 },
@@ -846,6 +848,7 @@ object Analytics {
                 }
                 if (prevBars != null && curBars - prevBars > 0.05) {
                     val bars = curBars - prevBars
+                    if (liters / bars !in 0.5..15.0) continue
                     // 避免与来源A重复：同一条若已按前后格数计入则跳过
                     val alreadyCounted = literSamples.any { it.date == cur.date }
                     if (!alreadyCounted) {
@@ -913,12 +916,25 @@ object Analytics {
             val dm = cur.first - prev.first
             val db = prev.second - cur.second // 格数下降=消耗
             if (dm > 0 && db > 0.05 && db <= totalBars) {
+                val segKmPerBar = dm.toDouble() / db
+                // 剔除异常段（如格数/里程填错导致 0.1 格配几百公里）
+                if (segKmPerBar !in 5.0..150.0) continue
                 kmNum += dm
                 kmDen += db
                 kmSampleCount++
             }
         }
-        val kmPerBar = if (kmDen > 0 && kmNum > 0) kmNum / kmDen else null
+        var kmPerBar = if (kmDen > 0 && kmNum > 0) kmNum / kmDen else null
+        // 与「每格升数 ÷ 平均油耗」交叉校验：样本明显背离物理油耗时改用油耗折算
+        val theoreticalKmPerBar = litersPerBar?.let { l ->
+            effectiveFuelConsumption(records)?.litersPer100Km?.let { c -> l / c * 100.0 }
+        }
+        if (kmPerBar != null && theoreticalKmPerBar != null && theoreticalKmPerBar > 0 &&
+            (kmPerBar > theoreticalKmPerBar * 2.0 || kmPerBar < theoreticalKmPerBar * 0.5)
+        ) {
+            kmPerBar = theoreticalKmPerBar
+            basis += " · 每格公里按油耗折算（样本异常）"
+        }
 
         // 若当前格数来自历史记录，按其后新增里程继续扣减，保持"当前"含义
         if (currentBars != null && kmPerBar != null && kmPerBar > 0) {
