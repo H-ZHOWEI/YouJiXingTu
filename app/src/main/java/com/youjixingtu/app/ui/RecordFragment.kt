@@ -939,14 +939,14 @@ class RecordFragment : Fragment() {
             // ===== 格数法（用户习惯：平时部分加油，越加越准）=====
             val remaining = gauge.remainingLiters!!
             val cap = gauge.capacityLiters ?: capacity.toDouble()
-            val avg = Analytics.calculateFuelConsumption(records)
+            val avgInfo = Analytics.effectiveFuelConsumption(records)
             val avgPrice = Analytics.historicalPricePerLiter(records)
             binding.estimatedFuelText.text = "${formatNumber(remaining, 1)} 升"
             val pct = gauge.percent ?: ((remaining / cap * 100).toInt().coerceIn(0, 100))
             binding.fuelGauge.progress = pct
             binding.fuelPercentText.text = "$pct%"
             // 无「每格公里」样本时按平均油耗折算，保证填了格数后距离立即跟着变
-            val km = gauge.remainingKm ?: avg?.let { (remaining / it * 100).toInt().coerceAtLeast(0) }
+            val km = gauge.remainingKm ?: avgInfo?.let { (remaining / it.litersPer100Km * 100).toInt().coerceAtLeast(0) }
             binding.remainingDistanceText.text = km?.let { "可行驶距离: $it 公里" }
                 ?: "可行驶距离: -- 公里"
             // 无「每格钱」样本时按历史平均单价折算
@@ -960,9 +960,12 @@ class RecordFragment : Fragment() {
             gauge.kmPerBar?.let { parts.add("${formatNumber(it, 1)} 公里/格") }
             gauge.costPerBar?.let { parts.add("${formatNumber(it, 1)} 元/格") }
             if (gauge.sampleCount == 0) {
-                parts.add("按油箱容量折算，录入带格数的加油记录后自动校准")
+                parts.add("容量折算 · 录入带格数的加油后自动校准")
             } else {
-                parts.add("已积累 ${gauge.sampleCount} 个格数样本，越多越准")
+                parts.add("${gauge.accuracyLevel} · 已积累 ${gauge.sampleCount} 个格数样本")
+            }
+            if (gauge.kmPerBar == null && avgInfo?.approximate == true) {
+                parts.add("距离按部分加油近似油耗折算")
             }
             binding.gaugeDetailText.visibility = View.VISIBLE
             binding.gaugeDetailText.text = parts.joinToString(" · ")
@@ -971,7 +974,7 @@ class RecordFragment : Fragment() {
             binding.gaugeDetailText.visibility = View.GONE
             binding.remainingValueText.text = "当前油量价值: -- 元"
             binding.estimatedTankCapacityText.text = "估算油箱容量: $estimated 升"
-            val avg = Analytics.calculateFuelConsumption(records)
+            val avg = Analytics.effectiveFuelConsumption(records)?.litersPer100Km
             if (avg == null) {
                 binding.estimatedFuelText.text = "-- 升"
                 binding.fuelGauge.progress = 0
@@ -1004,7 +1007,9 @@ class RecordFragment : Fragment() {
 
     private fun updateMiniStats() {
         val stats = Analytics.dashboardStats(records)
-        binding.avgConsumptionText.text = stats.avgConsumption?.let { formatNumber(it, 2) } ?: "--"
+        binding.avgConsumptionText.text = stats.avgConsumption?.let {
+            (if (stats.avgConsumptionApprox) "≈" else "") + formatNumber(it, 2)
+        } ?: "--"
         binding.monthCostText.text = if (records.size >= 2) stats.monthCost.toInt().toString() else "--"
         binding.monthDistanceText.text = stats.monthDistance?.toString() ?: "--"
     }

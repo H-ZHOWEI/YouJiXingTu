@@ -108,6 +108,38 @@ object Analytics {
         return if (totalDistance > 0 && pairs > 0) (totalFuel / totalDistance) * 100 else null
     }
 
+    data class ConsumptionEstimate(val litersPer100Km: Double, val approximate: Boolean)
+
+    /**
+     * 有效平均油耗：优先严格法（加满 → 下一次加油，误差最小）；
+     * 若长期只做部分加油、从未形成加满段，则用相邻加油记录累计「升数 ÷ 里程」推算近似值。
+     */
+    fun effectiveFuelConsumption(records: List<FuelRecord>): ConsumptionEstimate? {
+        calculateFuelConsumption(records)?.let { return ConsumptionEstimate(it, false) }
+        val refuels = validMileageRecords(records)
+            .filter { !it.mileageForgotten && it.isRefuel && (it.refuelData?.fuelLiters ?: 0.0) > 0 }
+            .sortedBy { parseDate(it.date) }
+        if (refuels.size < 2) return null
+        var totalFuel = 0.0
+        var totalDistance = 0.0
+        var pairs = 0
+        for (i in 1 until refuels.size) {
+            val prev = refuels[i - 1]
+            val curr = refuels[i]
+            val distance = (curr.mileage ?: 0) - (prev.mileage ?: 0)
+            val fuel = prev.refuelData?.fuelLiters ?: 0.0
+            val days = kotlin.math.abs(parseDate(curr.date).time - parseDate(prev.date).time) / 86_400_000.0
+            if (days > 30 || distance <= 0 || fuel <= 0) continue
+            val seg = fuel / distance * 100.0
+            if (seg !in 2.0..30.0) continue
+            totalFuel += fuel
+            totalDistance += distance
+            pairs++
+        }
+        return if (totalDistance > 0 && pairs > 0)
+            ConsumptionEstimate(totalFuel / totalDistance * 100.0, true) else null
+    }
+
     /** 根据加满油记录估算油箱容量，取最接近的常见容量 */
     fun estimateTankCapacity(records: List<FuelRecord>): Int {
         val fullRefuels = records.filter {
@@ -145,7 +177,7 @@ object Analytics {
         // 从未记录过加满：缺少可靠起点，不做臆测，交给上层显示 "--"
         if (fullIndex < 0) return null
 
-        val consumption = calculateFuelConsumption(records) ?: 8.0
+        val consumption = effectiveFuelConsumption(records)?.litersPer100Km ?: 8.0
         var fuel = tankCapacity.toDouble() // 加满即满箱
         for (i in fullIndex + 1 until chronological.size) {
             val prev = chronological[i - 1]
@@ -173,7 +205,8 @@ object Analytics {
     data class DashboardStats(
         val avgConsumption: Double?,
         val monthCost: Double,
-        val monthDistance: Int?
+        val monthDistance: Int?,
+        val avgConsumptionApprox: Boolean = false
     )
 
     fun dashboardStats(records: List<FuelRecord>): DashboardStats {
@@ -195,7 +228,8 @@ object Analytics {
                 d.getCalendarField(Calendar.YEAR) == now.get(Calendar.YEAR)
         }.sumOf { it.refuelData?.fuelCost ?: 0.0 }
 
-        return DashboardStats(calculateFuelConsumption(records), monthCost, monthDistance)
+        val consumption = effectiveFuelConsumption(records)
+        return DashboardStats(consumption?.litersPer100Km, monthCost, monthDistance, consumption?.approximate == true)
     }
 
     private fun Date.getCalendarField(field: Int): Int {
@@ -595,12 +629,12 @@ object Analytics {
         if (gauge.usable) {
             remaining = gauge.remainingLiters!!
             km = gauge.remainingKm ?: run {
-                val c = calculateFuelConsumption(records) ?: return null
+                val c = effectiveFuelConsumption(records)?.litersPer100Km ?: return null
                 (remaining / c * 100).toInt()
             }
         } else {
             remaining = calculateRemainingFuel(records, tankCapacity) ?: return null
-            val consumption = calculateFuelConsumption(records) ?: return null
+            val consumption = effectiveFuelConsumption(records)?.litersPer100Km ?: return null
             km = (remaining / consumption * 100).toInt()
         }
         val habits = refuelHabits(records)
@@ -746,6 +780,14 @@ object Analytics {
             get() = if (costPerBar != null && currentBars != null) (costPerBar * currentBars).coerceAtLeast(0.0) else null
         val percent: Int?
             get() = currentBars?.let { (it / totalBars * 100).toInt().coerceIn(0, 100) }
+        /** 样本精度等级：随带格数的加油次数逐步提升 */
+        val accuracyLevel: String
+            get() = when {
+                sampleCount <= 0 -> "容量折算"
+                sampleCount < 3 -> "初步校准"
+                sampleCount < 7 -> "较准"
+                else -> "很准"
+            }
         val usable: Boolean
             get() = litersPerBar != null && currentBars != null
     }
