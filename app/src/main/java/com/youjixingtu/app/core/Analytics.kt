@@ -762,7 +762,8 @@ object Analytics {
         records: List<FuelRecord>,
         totalBars: Int,
         manualCurrentBars: Double? = null,
-        manualCurrentDate: String? = null
+        manualCurrentDate: String? = null,
+        capacityLiters: Double? = null
     ): GaugeEstimate {
         if (totalBars <= 0) return GaugeEstimate(null, null, null, null, 0, 0, totalBars, "总格数无效")
         val sorted = records.sortedBy { parseDate(it.date) }
@@ -818,8 +819,15 @@ object Analytics {
         val costSamples = literSamples.filter { it.cost != null }
         val totalCost = costSamples.sumOf { it.cost!! }
         val costBars = costSamples.sumOf { it.bars }
-        val litersPerBar = if (totalBarsAdded > 0 && totalLiters > 0) totalLiters / totalBarsAdded else null
+        var litersPerBar = if (totalBarsAdded > 0 && totalLiters > 0) totalLiters / totalBarsAdded else null
         val costPerBar = if (costBars > 0 && totalCost > 0) totalCost / costBars else null
+        // v1.23：没有带格数的加油样本时，用「油箱容量 ÷ 总格数」折算每格升数，
+        // 让用户随时填写的「当前格数 / 总格数」立即生效；以后录入带格数的加油记录会自动校准。
+        var fallbackByCapacity = false
+        if (litersPerBar == null && capacityLiters != null && capacityLiters > 0 && totalBars > 0) {
+            litersPerBar = capacityLiters / totalBars
+            fallbackByCapacity = true
+        }
 
         // ---------- 2. 当前格数 ----------
         // 优先级：用户单独更新 > 最近一条加油的 gaugeAfter > 最近一条 gaugeNow
@@ -836,6 +844,7 @@ object Analytics {
             latestAfter != null -> "按最近一次记录的格数"
             else -> "缺少格数数据"
         }
+        if (fallbackByCapacity) basis += " · 每格按油箱容量折算（录入带格数的加油记录后自动校准）"
 
         // ---------- 3. 每格公里（相邻格数点间的里程差 ÷ 格数消耗）----------
         // 构造按时间排序的格数点：(里程, 格数, 日期)

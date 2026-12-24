@@ -206,11 +206,17 @@ class RecordFragment : Fragment() {
         }
         val capacity = Repository.tankCapacity.takeIf { it in 20..200 }
             ?: Analytics.estimateTankCapacity(records)
-        val manual = binding.manualTankCapacityInput.intOrNull()
-        if (manual != null) {
-            Analytics.capacityConflictHint(manual, capacity)?.let { smartHint(it); return }
+        val formTotal = binding.gaugeTotalInput.intOrNull()?.takeIf { it in 2..30 } ?: Repository.gaugeTotal
+        val formCurrent = binding.gaugeCurrentInput.doubleOrNull()?.takeIf { it in 0.0..formTotal.toDouble() }
+            ?: Repository.gaugeCurrent
+        val formCapacity = binding.manualTankCapacityInput.intOrNull()?.takeIf { it in 20..200 }
+            ?: capacity
+        if (formCapacity != capacity) {
+            Analytics.capacityConflictHint(formCapacity, capacity)?.let { smartHint(it); return }
         }
-        val gauge = Analytics.gaugeEstimate(records, Repository.gaugeTotal, Repository.gaugeCurrent, Repository.gaugeCurrentDate)
+        val gauge = Analytics.gaugeEstimate(
+            records, formTotal, formCurrent, Repository.gaugeCurrentDate, formCapacity.toDouble()
+        )
         val pct = if (gauge.usable) gauge.percent
             else Analytics.calculateRemainingFuel(records, capacity)?.let { (it / capacity * 100).toInt() }
         if (pct != null && pct <= 15) {
@@ -448,6 +454,11 @@ class RecordFragment : Fragment() {
             requireContext().toast("油表总格数已设置为 $total 格")
             updateEstimateCard()
         }
+        // v1.23：边填边算，不必先点「更新 / 保存」按钮，剩余油量/百分比/距离立刻跟着格数变化
+        listOf(binding.gaugeCurrentInput, binding.gaugeTotalInput, binding.manualTankCapacityInput)
+            .forEach { input ->
+                input.addTextChangedListener(simpleTextWatcher { updateEstimateCard() })
+            }
 
         // ===== v1.15 车载蓝牙自动启动 =====
         binding.btSaveBtn.setOnClickListener {
@@ -882,7 +893,12 @@ class RecordFragment : Fragment() {
             return
         }
         val estimated = Analytics.estimateTankCapacity(records)
-        val capacity = Repository.tankCapacity.takeIf { it in 20..200 } ?: estimated
+        // 表单里正在填的「当前格数 / 总格数 / 油箱容量」即时生效，不必先点更新/保存按钮
+        val formTotal = binding.gaugeTotalInput.intOrNull()?.takeIf { it in 2..30 } ?: Repository.gaugeTotal
+        val formCurrent = binding.gaugeCurrentInput.doubleOrNull()?.takeIf { it in 0.0..formTotal.toDouble() }
+            ?: Repository.gaugeCurrent
+        val capacity = binding.manualTankCapacityInput.intOrNull()?.takeIf { it in 20..200 }
+            ?: Repository.tankCapacity.takeIf { it in 20..200 } ?: estimated
 
         // 把表单里正在填的格数作为一条虚拟记录纳入估算，实现"边填边预览"
         val algoRecords = records.toMutableList()
@@ -905,9 +921,13 @@ class RecordFragment : Fragment() {
             )
         }
 
+        // 表单里即时填写的格数按原样呈现（不按后续里程再扣减），保存后的值仍按原逻辑推算
+        val formCurrentTyped = binding.gaugeCurrentInput.doubleOrNull()?.takeIf { it in 0.0..formTotal.toDouble() }
+        val currentDate = if (formCurrentTyped != null) Analytics.formatDateTime(Date())
+            else Repository.gaugeCurrentDate
         val gauge = Analytics.gaugeEstimate(
-            algoRecords, Repository.gaugeTotal,
-            Repository.gaugeCurrent, Repository.gaugeCurrentDate
+            algoRecords, formTotal,
+            formCurrent, currentDate, capacity.toDouble()
         )
 
         binding.fuelEstimateCard.show(true)
@@ -919,13 +939,19 @@ class RecordFragment : Fragment() {
             // ===== 格数法（用户习惯：平时部分加油，越加越准）=====
             val remaining = gauge.remainingLiters!!
             val cap = gauge.capacityLiters ?: capacity.toDouble()
+            val avg = Analytics.calculateFuelConsumption(records)
+            val avgPrice = Analytics.historicalPricePerLiter(records)
             binding.estimatedFuelText.text = "${formatNumber(remaining, 1)} 升"
             val pct = gauge.percent ?: ((remaining / cap * 100).toInt().coerceIn(0, 100))
             binding.fuelGauge.progress = pct
             binding.fuelPercentText.text = "$pct%"
-            binding.remainingDistanceText.text = gauge.remainingKm?.let { "可行驶距离: $it 公里" }
+            // 无「每格公里」样本时按平均油耗折算，保证填了格数后距离立即跟着变
+            val km = gauge.remainingKm ?: avg?.let { (remaining / it * 100).toInt().coerceAtLeast(0) }
+            binding.remainingDistanceText.text = km?.let { "可行驶距离: $it 公里" }
                 ?: "可行驶距离: -- 公里"
-            binding.remainingValueText.text = gauge.remainingCost?.let { "当前油量价值: ${formatNumber(it, 1)} 元" }
+            // 无「每格钱」样本时按历史平均单价折算
+            val value = gauge.remainingCost ?: avgPrice?.let { remaining * it }
+            binding.remainingValueText.text = value?.let { "当前油量价值: ${formatNumber(it, 1)} 元" }
                 ?: "当前油量价值: -- 元"
             binding.estimatedTankCapacityText.text = "估算油箱容量: ${formatNumber(cap, 1)} 升（${gauge.totalBars} 格）"
             // 每格数据 + 样本数，体现"越用越准"
@@ -933,7 +959,11 @@ class RecordFragment : Fragment() {
             gauge.litersPerBar?.let { parts.add("每格约 ${formatNumber(it, 2)} 升") }
             gauge.kmPerBar?.let { parts.add("${formatNumber(it, 1)} 公里/格") }
             gauge.costPerBar?.let { parts.add("${formatNumber(it, 1)} 元/格") }
-            parts.add("已积累 ${gauge.sampleCount} 个格数样本，越多越准")
+            if (gauge.sampleCount == 0) {
+                parts.add("按油箱容量折算，录入带格数的加油记录后自动校准")
+            } else {
+                parts.add("已积累 ${gauge.sampleCount} 个格数样本，越多越准")
+            }
             binding.gaugeDetailText.visibility = View.VISIBLE
             binding.gaugeDetailText.text = parts.joinToString(" · ")
         } else {
